@@ -47,7 +47,7 @@ pre{margin:0;padding:6px 10px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,Con
   <button id="timer">Timer: 3s</button>
   <button id="sound">Sound snap: off</button>
   <button id="crop">Crop above hand: on</button>
-  <button id="back" hidden>Back to camera</button>
+  <button id="back" hidden>New photo</button>
   <span id="status">Start the camera, then snap your fingers to take a photo. To shoot someone else with the back camera, turn on Sound snap and snap anywhere near the phone.</span>
 </header>
 <div id="stage">
@@ -87,11 +87,13 @@ function capture(){
   shot.src=c.toDataURL('image/jpeg',.9); view={s:1,x:0,y:0}; drawView();
   stage.classList.add('has'); $('#back').hidden=false; photos++;
   $('#flash').style.transition='none';$('#flash').style.opacity=1;requestAnimationFrame(()=>{$('#flash').style.transition='';$('#flash').style.opacity=0});
-  $('#hint').textContent='Two-hand pinch to zoom · one-hand pinch to move · snap for a new photo';
+  $('#hint').textContent='Two-hand pinch to zoom · one-hand pinch to move · tap New photo to shoot again';
   emit('photo',{n:photos,width:c.width,height:c.height,croppedAt:cut});
 }
 async function snap(source){
-  const now=performance.now(); if(counting||now-lastSnap<1500) return; lastSnap=now;
+  const now=performance.now(); if(counting||now-lastSnap<1500) return;
+  if(source!=='button'&&stage.classList.contains('has')) return emit('snapIgnored',{source,reason:'photo on screen: tap New photo first'});
+  lastSnap=now;
   emit('snap',{source}); if(!video.srcObject) return dbg('snap ignored: camera not started');
   counting=true;
   for(let i=delay;i>0;i--){$('#count').textContent=i;await new Promise(r=>setTimeout(r,1000))}
@@ -112,7 +114,7 @@ function listen(){
   mic.an.getFloatTimeDomainData(mic.buf);
   let pk=0; for(const v of mic.buf) pk=Math.max(pk,Math.abs(v));
   mic.peak=pk;
-  if(pk>.2&&pk>mic.avg*8&&!counting&&performance.now()-lastSnap>1500){emit('snapSound',{peak:+pk.toFixed(2)});snap('sound')}
+  if(pk>.35&&pk>mic.avg*12&&!counting&&performance.now()-lastSnap>1500){emit('snapSound',{peak:+pk.toFixed(2)});snap('sound')}
   mic.avg=mic.avg*.95+pk*.05;
 }
 
@@ -129,11 +131,15 @@ async function openCam(){
 function readHand(L,id,now){
   const r=stage.getBoundingClientRect(), s=D(L[0],L[9]);
   const di=D(L[4],L[8])/s, dm=D(L[4],L[12])/s;          // thumb–index, thumb–middle
-  const h=H[id]||(H[id]={id,pinch:false,armT:0});
+  const h=H[id]||(H[id]={id,pinch:false,armT:0,armN:0});
   // snap: middle finger rests on thumb (index apart), then flicks off fast
-  if(dm<.35&&di>.45) h.armT=now;
-  h.snapReady=now-h.armT<80;
-  if(dm>.7&&now-h.armT<350&&h.armT){h.armT=0;emit('snapGesture',{hand:id});snap('gesture')}
+  // armed: middle on thumb, index apart, for 2+ frames
+  if(dm<.35&&di>.45){h.armN=now-h.armT<150?h.armN+1:1;h.armT=now}
+  else if(now-h.armT>250) h.armN=0;
+  h.snapReady=h.armN>=2&&now-h.armT<80;
+  // fire: fast release AND middle finger lands curled against the palm
+  const curled=D(L[12],L[0])/s<1.3;
+  if(h.armN>=2&&dm>.7&&curled&&now-h.armT<250){h.armN=0;emit('snapGesture',{hand:id});snap('gesture')}
   h.pinch=h.pinch?di<.42:di<.3;
   const map=v=>Math.max(0,Math.min(1,(v-.5)*1.4+.5));
   const x=map(fx((L[4].x+L[8].x)/2))*r.width, y=map((L[4].y+L[8].y)/2)*r.height;
@@ -217,7 +223,7 @@ $('#sound').onclick=async()=>{
 $('#crop').onclick=()=>{crop=!crop;$('#crop').textContent=`Crop above hand: ${crop?'on':'off'}`;emit('crop',{on:crop})};
 $('#snapbtn').onclick=()=>snap('button');
 $('#timer').onclick=()=>{delay=delay?0:3;$('#timer').textContent=`Timer: ${delay?'3s':'off'}`;emit('timer',{seconds:delay})};
-$('#back').onclick=()=>{stage.classList.remove('has');$('#back').hidden=true;$('#hint').textContent='Snap to take a photo';emit('back')};
+$('#back').onclick=()=>{stage.classList.remove('has');$('#back').hidden=true;$('#hint').textContent='Snap to take a photo';emit('newPhoto')};
 const copy=async(btn,text)=>{try{await navigator.clipboard.writeText(text);btn.textContent='Copied'}catch{btn.textContent='Copy failed'}setTimeout(()=>btn.textContent=btn.id==='copy'?'Copy':'Copy debug',1500)};
 $('#copy').onclick=()=>copy($('#copy'),JSON.stringify({frame:$('#live').frame,events},null,2));
 $('#copydbg').onclick=()=>copy($('#copydbg'),dbgLog.join('\n'));
