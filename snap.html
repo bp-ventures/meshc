@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snap camera</title>
+<meta name="claude:search" content="A hands-free camera that takes a photo when you snap your fingers in front of the webcam, then lets you pinch with two hands to zoom and pinch with one hand to pan the photo. Live hand-tracking state and every gesture event are shown as JSON at the bottom. A gesture-controlled photo booth.">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b0d12;--ink:#f4f6fa;--dim:#9aa3b2;--line:rgba(255,255,255,.18);--acc:#ffcc33}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr) 30vh}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0 6px 0 0;font-weight:600}
+#status{color:var(--dim);font-size:13px;flex-basis:100%;order:9}
+button{font:inherit;font-size:14px;color:var(--ink);background:rgba(255,255,255,.1);border:1px solid var(--line);border-radius:999px;padding:8px 14px;min-height:40px;cursor:pointer}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#start{background:var(--acc);border-color:var(--acc);color:#111;font-weight:600}
+#stage{position:relative;overflow:hidden;background:#000;touch-action:none}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.mirror{transform:scaleX(-1)}
+#stage.has video{inset:auto 10px 10px auto;width:28%;height:auto;aspect-ratio:3/4;border-radius:12px;border:2px solid #fff;z-index:4}
+#shot{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transform-origin:0 0;display:none}
+#stage.has #shot{display:block}
+#count{position:absolute;inset:0;display:grid;place-items:center;font-size:120px;font-weight:600;color:#fff;text-shadow:0 4px 30px #000;pointer-events:none;z-index:6}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:7;transition:opacity .4s}
+#hint{position:absolute;left:12px;top:12px;z-index:5;background:rgba(0,0,0,.55);padding:6px 10px;border-radius:10px;font-size:13px;pointer-events:none}
+.cur{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;border:2px solid #fff;pointer-events:none;z-index:5}
+.cur.snap{border-color:var(--acc);box-shadow:0 0 0 4px rgba(255,204,51,.4)}
+.cur.pinch{background:rgba(255,255,255,.7)}
+#out{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line);background:#06070a}
+#out section{display:grid;grid-template-rows:auto minmax(0,1fr);border-right:1px solid var(--line)}
+#out h3{margin:0;padding:4px 10px;font-size:13px;font-weight:500;color:var(--dim);display:flex;justify-content:space-between;align-items:center}
+#out h3 button{padding:2px 10px;min-height:28px;font-size:12px}
+pre{margin:0;padding:6px 10px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:#cfe3ff}
+@media(max-width:700px){#out{grid-template-columns:1fr;overflow-y:auto}#out section{height:30vh;border-bottom:1px solid var(--line)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Snap camera</h1>
+  <button id="start">Start camera</button>
+  <button id="flip">Switch camera</button>
+  <button id="snapbtn">Snap</button>
+  <button id="timer">Timer: 3s</button>
+  <button id="back" hidden>Back to camera</button>
+  <span id="status">Start the camera, then snap your fingers to take a photo.</span>
+</header>
+<div id="stage">
+  <video id="cam" playsinline muted></video>
+  <img id="shot" alt="Last photo">
+  <div id="count"></div><div id="flash"></div>
+  <div id="hint">Snap to take a photo</div>
+</div>
+<div id="out">
+  <section><h3>Live frame <button id="copy">Copy</button></h3><pre id="live">{}</pre></section>
+  <section><h3>Events</h3><pre id="log">[]</pre></section>
+  <section><h3>Debug log <button id="copydbg">Copy debug</button></h3><pre id="debuglog"></pre></section>
+</div>
+<script type="module">
+{
+const $=s=>document.querySelector(s), stage=$('#stage'), video=$('#cam'), shot=$('#shot');
+const events=[], dbgLog=[], T0=performance.now(), H={};
+const dbg=(...a)=>{dbgLog.push(`[${((performance.now()-T0)/1000).toFixed(2)}s] `+a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' '));$('#debuglog').textContent=dbgLog.join('\n')};
+window.dbg=(...a)=>dbg('mediapipe:',...a.map(String));   // the wasm runtime calls a global dbg()
+addEventListener('error',e=>dbg('ERROR',e.message,`line ${e.lineno}`));
+addEventListener('unhandledrejection',e=>dbg('REJECTION',String(e.reason)));
+dbg('page',location.href); dbg('browser',navigator.userAgent);
+const emit=(type,extra={})=>{events.unshift({type,t:Math.round(performance.now()),...extra});events.length=Math.min(events.length,25);$('#log').textContent=JSON.stringify(events,null,2)};
+
+// ---- photo view: zoom/pan ----
+let view={s:1,x:0,y:0}, photos=0, delay=3, counting=false, lastSnap=0, two=null;
+const drawView=()=>shot.style.transform=`translate(${view.x}px,${view.y}px) scale(${view.s})`;
+const clampView=()=>{const r=stage.getBoundingClientRect();view.s=Math.max(1,Math.min(6,view.s));
+  view.x=Math.min(0,Math.max(r.width*(1-view.s),view.x));view.y=Math.min(0,Math.max(r.height*(1-view.s),view.y))};
+function capture(){
+  const c=document.createElement('canvas'); c.width=video.videoWidth; c.height=video.videoHeight;
+  const g=c.getContext('2d'); if(mir()){g.translate(c.width,0);g.scale(-1,1)} g.drawImage(video,0,0);
+  shot.src=c.toDataURL('image/jpeg',.9); view={s:1,x:0,y:0}; drawView();
+  stage.classList.add('has'); $('#back').hidden=false; photos++;
+  $('#flash').style.transition='none';$('#flash').style.opacity=1;requestAnimationFrame(()=>{$('#flash').style.transition='';$('#flash').style.opacity=0});
+  $('#hint').textContent='Two-hand pinch to zoom · one-hand pinch to move · snap for a new photo';
+  emit('photo',{n:photos,width:c.width,height:c.height});
+}
+async function snap(source){
+  const now=performance.now(); if(counting||now-lastSnap<1500) return; lastSnap=now;
+  emit('snap',{source}); if(!video.srcObject) return dbg('snap ignored: camera not started');
+  counting=true;
+  for(let i=delay;i>0;i--){$('#count').textContent=i;await new Promise(r=>setTimeout(r,1000))}
+  $('#count').textContent=''; capture(); counting=false;
+}
+
+// ---- hand tracking ----
+let landmarker=null, lastVT=-1, facing='user';
+const mir=()=>facing==='user', fx=v=>mir()?1-v:v, D=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+async function openCam(){
+  video.srcObject?.getTracks().forEach(t=>t.stop());
+  video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}}});
+  video.classList.toggle('mirror',mir());
+  const tr=video.srcObject.getVideoTracks()[0]; dbg('camera ok',tr.label,tr.getSettings().facingMode||'');
+  await video.play();
+}
+function readHand(L,id,now){
+  const r=stage.getBoundingClientRect(), s=D(L[0],L[9]);
+  const di=D(L[4],L[8])/s, dm=D(L[4],L[12])/s;          // thumb–index, thumb–middle
+  const h=H[id]||(H[id]={id,pinch:false,armT:0});
+  // snap: middle finger rests on thumb (index apart), then flicks off fast
+  if(dm<.35&&di>.45) h.armT=now;
+  h.snapReady=now-h.armT<80;
+  if(dm>.7&&now-h.armT<350&&h.armT){h.armT=0;emit('snapGesture',{hand:id});snap('gesture')}
+  h.pinch=h.pinch?di<.42:di<.3;
+  const map=v=>Math.max(0,Math.min(1,(v-.5)*1.4+.5));
+  const x=map(fx((L[4].x+L[8].x)/2))*r.width, y=map((L[4].y+L[8].y)/2)*r.height;
+  h.x=h.x==null?x:h.x+(x-h.x)*.5; h.y=h.y==null?y:h.y+(y-h.y)*.5;
+  Object.assign(h,{seen:now,thumbIndex:+di.toFixed(2),thumbMiddle:+dm.toFixed(2)});
+  if(!h.el){h.el=document.createElement('div');h.el.className='cur';stage.append(h.el)}
+  h.el.style.left=h.x+'px';h.el.style.top=h.y+'px';
+  h.el.classList.toggle('pinch',h.pinch);h.el.classList.toggle('snap',dm<.35&&di>.45);
+}
+function gestures(){
+  const ps=Object.values(H).filter(h=>h.pinch), on=stage.classList.contains('has');
+  if(on&&ps.length===2){
+    const [a,b]=ps, d=Math.hypot(a.x-b.x,a.y-b.y), mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
+    if(!two){two={d,mx,my,v:{...view}};emit('zoomStart')}
+    const s=Math.max(1,Math.min(6,two.v.s*d/two.d)), k=s/two.v.s;
+    view={s,x:mx-(two.mx-two.v.x)*k,y:my-(two.my-two.v.y)*k}; clampView(); drawView();
+  }else{
+    if(two){two=null;emit('zoomEnd',{scale:+view.s.toFixed(2)})}
+    if(on&&ps.length===1){const h=ps[0];if(h.px!=null){view.x+=h.x-h.px;view.y+=h.y-h.py;clampView();drawView()}h.px=h.x;h.py=h.y}
+  }
+  for(const h of Object.values(H)) if(!h.pinch) h.px=null;
+}
+let lastOut=0;
+function output(now){
+  if(now-lastOut<100) return; lastOut=now;
+  const frame={t:Math.round(now),camera:facing,countdown:counting,
+    hands:Object.values(H).map(h=>({hand:h.id,pinch:h.pinch,snapReady:h.snapReady,thumbIndex:h.thumbIndex,thumbMiddle:h.thumbMiddle,cursor:{x:Math.round(h.x),y:Math.round(h.y)}})),
+    photo:{shown:stage.classList.contains('has'),count:photos,zoom:+view.s.toFixed(2),pan:{x:Math.round(view.x),y:Math.round(view.y)},zooming:!!two}};
+  $('#live').textContent=JSON.stringify(frame,null,2); $('#live').frame=frame;
+}
+function loop(){
+  const now=performance.now();
+  if(landmarker&&video.readyState>=2&&video.currentTime!==lastVT){
+    lastVT=video.currentTime;
+    let res; try{res=landmarker.detectForVideo(video,now)}catch(e){dbg('detect error',e.message);landmarker=null}
+    res?.landmarks.forEach((L,i)=>{const lab=res.handednesses[i][0].categoryName;readHand(L,mir()?(lab==='Left'?'Right':'Left'):lab,now)});
+  }
+  for(const id in H) if(now-H[id].seen>300){H[id].el?.remove();delete H[id]}
+  gestures(); output(now); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ---- touch fallback: pinch-zoom and drag the photo with fingers ----
+const tp=new Map(); let t0=null;
+stage.addEventListener('pointerdown',e=>{tp.set(e.pointerId,[e.offsetX,e.offsetY]);t0=null});
+stage.addEventListener('pointerup',e=>{tp.delete(e.pointerId);t0=null});
+stage.addEventListener('pointercancel',e=>{tp.delete(e.pointerId);t0=null});
+stage.addEventListener('pointermove',e=>{
+  if(!tp.has(e.pointerId)||!stage.classList.contains('has')) return;
+  const r=stage.getBoundingClientRect(), p=[e.clientX-r.left,e.clientY-r.top], q=tp.get(e.pointerId); tp.set(e.pointerId,p);
+  const v=[...tp.values()];
+  if(v.length===2){const d=Math.hypot(v[0][0]-v[1][0],v[0][1]-v[1][1]),mx=(v[0][0]+v[1][0])/2,my=(v[0][1]+v[1][1])/2;
+    if(!t0)t0={d,mx,my,v:{...view}};const s=Math.max(1,Math.min(6,t0.v.s*d/t0.d)),k=s/t0.v.s;view={s,x:mx-(t0.mx-t0.v.x)*k,y:my-(t0.my-t0.v.y)*k}}
+  else if(v.length===1){view.x+=p[0]-q[0];view.y+=p[1]-q[1]}
+  clampView();drawView();
+});
+
+$('#start').onclick=async()=>{
+  const st=$('#status'), b=$('#start'); b.disabled=true; let step='camera';
+  try{
+    if(self!==top) throw Object.assign(new Error('Running inside Claude, which blocks the camera.'),{name:'Framed'});
+    await openCam();
+    step='library'; st.textContent='Loading hand tracking…';
+    const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {FilesetResolver,HandLandmarker}=await import(V+'/vision_bundle.mjs');
+    const fs=await FilesetResolver.forVisionTasks(V+'/wasm');
+    step='model';
+    const opt=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:2});
+    try{landmarker=await HandLandmarker.createFromOptions(fs,opt('GPU'));dbg('model ready (GPU)')}
+    catch(g){dbg('GPU failed, trying CPU',g.message);landmarker=await HandLandmarker.createFromOptions(fs,opt('CPU'));dbg('model ready (CPU)')}
+    st.textContent='Ready. Snap your fingers (middle finger off the thumb) to take a photo. The ring turns yellow when a snap is armed.';
+    b.textContent='Camera on';
+  }catch(e){st.textContent=`Failed at ${step}: ${e.name}: ${e.message}`;dbg('FAILED at '+step,e.name,e.message);b.disabled=false}
+};
+$('#flip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{await openCam()}catch(e){dbg('switch failed',e.message)}};
+$('#snapbtn').onclick=()=>snap('button');
+$('#timer').onclick=()=>{delay=delay?0:3;$('#timer').textContent=`Timer: ${delay?'3s':'off'}`;emit('timer',{seconds:delay})};
+$('#back').onclick=()=>{stage.classList.remove('has');$('#back').hidden=true;$('#hint').textContent='Snap to take a photo';emit('back')};
+const copy=async(btn,text)=>{try{await navigator.clipboard.writeText(text);btn.textContent='Copied'}catch{btn.textContent='Copy failed'}setTimeout(()=>btn.textContent=btn.id==='copy'?'Copy':'Copy debug',1500)};
+$('#copy').onclick=()=>copy($('#copy'),JSON.stringify({frame:$('#live').frame,events},null,2));
+$('#copydbg').onclick=()=>copy($('#copydbg'),dbgLog.join('\n'));
+}
+</script>
+</body>
+</html>
