@@ -45,8 +45,9 @@ pre{margin:0;padding:6px 10px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,Con
   <button id="flip">Switch camera</button>
   <button id="snapbtn">Snap</button>
   <button id="timer">Timer: 3s</button>
+  <button id="sound">Sound snap: off</button>
   <button id="back" hidden>Back to camera</button>
-  <span id="status">Start the camera, then snap your fingers to take a photo.</span>
+  <span id="status">Start the camera, then snap your fingers to take a photo. To shoot someone else with the back camera, turn on Sound snap and snap anywhere near the phone.</span>
 </header>
 <div id="stage">
   <video id="cam" playsinline muted></video>
@@ -92,6 +93,24 @@ async function snap(source){
   $('#count').textContent=''; capture(); counting=false;
 }
 
+// ---- sound snap: a sharp high-pitched click in the microphone ----
+let mic=null;
+async function startMic(){
+  const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  const ac=new AudioContext(), hp=ac.createBiquadFilter(), an=ac.createAnalyser();
+  hp.type='highpass'; hp.frequency.value=2000; an.fftSize=1024;
+  ac.createMediaStreamSource(st).connect(hp).connect(an);
+  mic={st,ac,an,buf:new Float32Array(1024),avg:.01,peak:0}; dbg('microphone ok',st.getAudioTracks()[0].label);
+}
+function listen(){
+  if(!mic) return;
+  mic.an.getFloatTimeDomainData(mic.buf);
+  let pk=0; for(const v of mic.buf) pk=Math.max(pk,Math.abs(v));
+  mic.peak=pk;
+  if(pk>.2&&pk>mic.avg*8&&!counting&&performance.now()-lastSnap>1500){emit('snapSound',{peak:+pk.toFixed(2)});snap('sound')}
+  mic.avg=mic.avg*.95+pk*.05;
+}
+
 // ---- hand tracking ----
 let landmarker=null, lastVT=-1, facing='user';
 const mir=()=>facing==='user', fx=v=>mir()?1-v:v, D=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -135,7 +154,7 @@ function gestures(){
 let lastOut=0;
 function output(now){
   if(now-lastOut<100) return; lastOut=now;
-  const frame={t:Math.round(now),camera:facing,countdown:counting,
+  const frame={t:Math.round(now),camera:facing,countdown:counting,soundSnap:mic?{on:true,level:+mic.peak.toFixed(3),background:+mic.avg.toFixed(3)}:{on:false},
     hands:Object.values(H).map(h=>({hand:h.id,pinch:h.pinch,snapReady:h.snapReady,thumbIndex:h.thumbIndex,thumbMiddle:h.thumbMiddle,cursor:{x:Math.round(h.x),y:Math.round(h.y)}})),
     photo:{shown:stage.classList.contains('has'),count:photos,zoom:+view.s.toFixed(2),pan:{x:Math.round(view.x),y:Math.round(view.y)},zooming:!!two}};
   $('#live').textContent=JSON.stringify(frame,null,2); $('#live').frame=frame;
@@ -148,7 +167,7 @@ function loop(){
     res?.landmarks.forEach((L,i)=>{const lab=res.handednesses[i][0].categoryName;readHand(L,mir()?(lab==='Left'?'Right':'Left'):lab,now)});
   }
   for(const id in H) if(now-H[id].seen>300){H[id].el?.remove();delete H[id]}
-  gestures(); output(now); requestAnimationFrame(loop);
+  listen(); gestures(); output(now); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 
@@ -185,6 +204,11 @@ $('#start').onclick=async()=>{
   }catch(e){st.textContent=`Failed at ${step}: ${e.name}: ${e.message}`;dbg('FAILED at '+step,e.name,e.message);b.disabled=false}
 };
 $('#flip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{await openCam()}catch(e){dbg('switch failed',e.message)}};
+$('#sound').onclick=async()=>{
+  const b=$('#sound');
+  if(mic){mic.st.getTracks().forEach(t=>t.stop());mic.ac.close();mic=null;b.textContent='Sound snap: off';return emit('sound',{on:false})}
+  try{await startMic();b.textContent='Sound snap: on';emit('sound',{on:true})}catch(e){dbg('microphone failed',e.name,e.message);b.textContent='Mic blocked'}
+};
 $('#snapbtn').onclick=()=>snap('button');
 $('#timer').onclick=()=>{delay=delay?0:3;$('#timer').textContent=`Timer: ${delay?'3s':'off'}`;emit('timer',{seconds:delay})};
 $('#back').onclick=()=>{stage.classList.remove('has');$('#back').hidden=true;$('#hint').textContent='Snap to take a photo';emit('back')};
