@@ -46,6 +46,7 @@ pre{margin:0;padding:6px 10px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,Con
   <button id="snapbtn">Snap</button>
   <button id="timer">Timer: 3s</button>
   <button id="sound">Sound snap: off</button>
+  <button id="crop">Crop above hand: on</button>
   <button id="back" hidden>Back to camera</button>
   <span id="status">Start the camera, then snap your fingers to take a photo. To shoot someone else with the back camera, turn on Sound snap and snap anywhere near the phone.</span>
 </header>
@@ -72,18 +73,22 @@ dbg('page',location.href); dbg('browser',navigator.userAgent);
 const emit=(type,extra={})=>{events.unshift({type,t:Math.round(performance.now()),...extra});events.length=Math.min(events.length,25);$('#log').textContent=JSON.stringify(events,null,2)};
 
 // ---- photo view: zoom/pan ----
-let view={s:1,x:0,y:0}, photos=0, delay=3, counting=false, lastSnap=0, two=null;
+let crop=true, view={s:1,x:0,y:0}, photos=0, delay=3, counting=false, lastSnap=0, two=null;
 const drawView=()=>shot.style.transform=`translate(${view.x}px,${view.y}px) scale(${view.s})`;
 const clampView=()=>{const r=stage.getBoundingClientRect();view.s=Math.max(1,Math.min(6,view.s));
   view.x=Math.min(0,Math.max(r.width*(1-view.s),view.x));view.y=Math.min(0,Math.max(r.height*(1-view.s),view.y))};
 function capture(){
-  const c=document.createElement('canvas'); c.width=video.videoWidth; c.height=video.videoHeight;
-  const g=c.getContext('2d'); if(mir()){g.translate(c.width,0);g.scale(-1,1)} g.drawImage(video,0,0);
+  const W=video.videoWidth, VH=video.videoHeight, tops=Object.values(H).map(h=>h.top);
+  // crop: keep only what is above the highest hand, minus a small gap
+  let ch=VH, cut=null;
+  if(crop&&tops.length){const y=(Math.min(...tops)-.06)*VH; if(y>VH/3){ch=Math.round(y);cut=+(ch/VH).toFixed(2)}}
+  const c=document.createElement('canvas'); c.width=W; c.height=ch;
+  const g=c.getContext('2d'); if(mir()){g.translate(W,0);g.scale(-1,1)} g.drawImage(video,0,0);
   shot.src=c.toDataURL('image/jpeg',.9); view={s:1,x:0,y:0}; drawView();
   stage.classList.add('has'); $('#back').hidden=false; photos++;
   $('#flash').style.transition='none';$('#flash').style.opacity=1;requestAnimationFrame(()=>{$('#flash').style.transition='';$('#flash').style.opacity=0});
   $('#hint').textContent='Two-hand pinch to zoom · one-hand pinch to move · snap for a new photo';
-  emit('photo',{n:photos,width:c.width,height:c.height});
+  emit('photo',{n:photos,width:c.width,height:c.height,croppedAt:cut});
 }
 async function snap(source){
   const now=performance.now(); if(counting||now-lastSnap<1500) return; lastSnap=now;
@@ -133,7 +138,7 @@ function readHand(L,id,now){
   const map=v=>Math.max(0,Math.min(1,(v-.5)*1.4+.5));
   const x=map(fx((L[4].x+L[8].x)/2))*r.width, y=map((L[4].y+L[8].y)/2)*r.height;
   h.x=h.x==null?x:h.x+(x-h.x)*.5; h.y=h.y==null?y:h.y+(y-h.y)*.5;
-  Object.assign(h,{seen:now,thumbIndex:+di.toFixed(2),thumbMiddle:+dm.toFixed(2)});
+  Object.assign(h,{top:Math.min(...L.map(p=>p.y)),seen:now,thumbIndex:+di.toFixed(2),thumbMiddle:+dm.toFixed(2)});
   if(!h.el){h.el=document.createElement('div');h.el.className='cur';stage.append(h.el)}
   h.el.style.left=h.x+'px';h.el.style.top=h.y+'px';
   h.el.classList.toggle('pinch',h.pinch);h.el.classList.toggle('snap',dm<.35&&di>.45);
@@ -154,8 +159,8 @@ function gestures(){
 let lastOut=0;
 function output(now){
   if(now-lastOut<100) return; lastOut=now;
-  const frame={t:Math.round(now),camera:facing,countdown:counting,soundSnap:mic?{on:true,level:+mic.peak.toFixed(3),background:+mic.avg.toFixed(3)}:{on:false},
-    hands:Object.values(H).map(h=>({hand:h.id,pinch:h.pinch,snapReady:h.snapReady,thumbIndex:h.thumbIndex,thumbMiddle:h.thumbMiddle,cursor:{x:Math.round(h.x),y:Math.round(h.y)}})),
+  const frame={t:Math.round(now),camera:facing,cropAboveHand:crop,countdown:counting,soundSnap:mic?{on:true,level:+mic.peak.toFixed(3),background:+mic.avg.toFixed(3)}:{on:false},
+    hands:Object.values(H).map(h=>({hand:h.id,top:+h.top.toFixed(2),pinch:h.pinch,snapReady:h.snapReady,thumbIndex:h.thumbIndex,thumbMiddle:h.thumbMiddle,cursor:{x:Math.round(h.x),y:Math.round(h.y)}})),
     photo:{shown:stage.classList.contains('has'),count:photos,zoom:+view.s.toFixed(2),pan:{x:Math.round(view.x),y:Math.round(view.y)},zooming:!!two}};
   $('#live').textContent=JSON.stringify(frame,null,2); $('#live').frame=frame;
 }
@@ -209,6 +214,7 @@ $('#sound').onclick=async()=>{
   if(mic){mic.st.getTracks().forEach(t=>t.stop());mic.ac.close();mic=null;b.textContent='Sound snap: off';return emit('sound',{on:false})}
   try{await startMic();b.textContent='Sound snap: on';emit('sound',{on:true})}catch(e){dbg('microphone failed',e.name,e.message);b.textContent='Mic blocked'}
 };
+$('#crop').onclick=()=>{crop=!crop;$('#crop').textContent=`Crop above hand: ${crop?'on':'off'}`;emit('crop',{on:crop})};
 $('#snapbtn').onclick=()=>snap('button');
 $('#timer').onclick=()=>{delay=delay?0:3;$('#timer').textContent=`Timer: ${delay?'3s':'off'}`;emit('timer',{seconds:delay})};
 $('#back').onclick=()=>{stage.classList.remove('has');$('#back').hidden=true;$('#hint').textContent='Snap to take a photo';emit('back')};
