@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hand gestures</title>
+<meta name="claude:search" content="A spatial-computing style hand gesture tester that reads hands from the webcam in Chrome and turns pinch, tap, drag, wrist roll, poke and two-hand zoom into actions on floating glass windows. Every frame and every gesture event is printed as live JSON along the bottom of the screen. Works like a headset-style pinch interface; falls back to the mouse when no camera is available.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b0d12;--ink:#f4f6fa;--dim:#9aa3b2;--glass:rgba(255,255,255,.10);--line:rgba(255,255,255,.18);--acc:#4da3ff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr) 34vh}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);z-index:3;background:var(--bg)}
+h1{font-size:20px;margin:0;font-weight:600;line-height:1.05}
+#status{color:var(--dim);font-size:14px;flex:1}
+button{font:inherit;color:var(--ink);background:var(--glass);border:1px solid var(--line);border-radius:999px;padding:10px 18px;min-height:44px;cursor:pointer}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#start{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+#stage{position:relative;overflow:hidden;background:radial-gradient(120% 90% at 30% 20%,#2a3550,#0b0d12 70%)}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:.35;filter:saturate(.6)}
+#wins{position:absolute;inset:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:20px;padding:24px;align-content:center}
+.win{background:var(--glass);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);border:1px solid var(--line);border-radius:28px;padding:16px;transition:box-shadow .15s}
+.win h2{font-size:14px;font-weight:500;color:var(--dim);margin:0 0 10px}
+[data-t].hover{box-shadow:0 0 0 3px rgba(255,255,255,.55)}
+.apps{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.app{aspect-ratio:1;border-radius:50%;display:grid;place-items:center;font-weight:600;background:rgba(255,255,255,.14);transition:transform .12s,background .12s;font-size:13px}
+.app.hover{transform:scale(1.1)}
+.app.on{background:var(--acc)}
+#dial{width:140px;height:140px;margin:6px auto;border-radius:50%;background:conic-gradient(var(--acc) var(--v,0deg),rgba(255,255,255,.12) 0);display:grid;place-items:center}
+#dial b{width:104px;height:104px;border-radius:50%;background:#1a2030;display:grid;place-items:center;font-size:28px;font-weight:600}
+#list{height:170px;overflow:hidden;border-radius:16px}
+#list div{padding:10px 12px;border-bottom:1px solid var(--line);font-size:15px}
+#photo{height:170px;border-radius:18px;background:linear-gradient(160deg,#ffb36b,#ff6b8b 45%,#5b4bff);display:grid;place-items:end start;padding:12px;font-weight:600;transform-origin:center}
+.cur{position:absolute;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid #fff;pointer-events:none;z-index:5;display:grid;place-items:center;transition:opacity .2s}
+.cur i{width:100%;height:100%;border-radius:50%;background:#fff;transform:scale(var(--s,0))}
+.cur span{position:absolute;top:38px;font-size:12px;white-space:nowrap;color:#fff}
+#out{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr);border-top:1px solid var(--line);background:#06070a}
+#out section{display:grid;grid-template-rows:auto minmax(0,1fr);border-right:1px solid var(--line)}
+#out h3{margin:0;padding:6px 12px;font-size:13px;font-weight:500;color:var(--dim);display:flex;justify-content:space-between;align-items:center}
+#out h3 button{padding:4px 12px;min-height:30px;font-size:13px}
+pre{margin:0;padding:8px 12px;overflow:auto;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;color:#cfe3ff}
+@media(max-width:900px){#out{grid-template-columns:1fr 1fr}#out section:nth-child(2){display:none}}
+@media(max-width:600px){#out{grid-template-columns:1fr}#out section:first-child{display:none}#wins{padding:12px;gap:12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hand gestures</h1>
+  <span id="status">Mouse mode: move to look, click to pinch, wheel to roll. Start the camera to use your hands.</span>
+  <button id="start">Start camera</button>
+</header>
+<div id="stage">
+  <video id="cam" playsinline muted></video>
+  <div id="wins">
+    <div class="win"><h2>Tap or poke to select</h2>
+      <div class="apps" id="apps"></div></div>
+    <div class="win"><h2>Pinch the dial, then roll your wrist</h2>
+      <div id="dial" data-t="dial"><b id="dv">0</b></div></div>
+    <div class="win"><h2>Pinch and drag to scroll</h2>
+      <div id="list" data-t="list"></div></div>
+    <div class="win" id="pwin"><h2>Pinch to move it, pinch with both hands to zoom</h2>
+      <div id="photo" data-t="card">Sunset</div></div>
+  </div>
+</div>
+<div id="out">
+  <section><h3>Live frame <button id="copy">Copy</button></h3><pre id="live">{}</pre></section>
+  <section><h3>Events</h3><pre id="log">[]</pre></section>
+  <section><h3>Debug log <button id="copydbg">Copy debug</button></h3><pre id="dbg"></pre></section>
+</div>
+<script type="module">
+{
+const $=s=>document.querySelector(s), stage=$('#stage'), video=$('#cam');
+const apps=['Photos','Music','Notes','Mail','Maps','Settings'];
+$('#apps').innerHTML=apps.map(a=>`<div class="app" data-t="app" data-name="${a}">${a}</div>`).join('');
+$('#list').innerHTML=Array.from({length:30},(_,i)=>`<div>Item ${i+1}</div>`).join('');
+
+const H={}, events=[], dbgLog=[], T0=performance.now();
+const dbg=(...a)=>{const line=`[${((performance.now()-T0)/1000).toFixed(2)}s] `+a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' ');dbgLog.push(line);$('#dbg').textContent=dbgLog.join('\n');$('#dbg').scrollTop=1e9};
+addEventListener('error',e=>dbg('ERROR',e.message,`${e.filename}:${e.lineno}`));
+addEventListener('unhandledrejection',e=>dbg('REJECTION',String(e.reason)));
+dbg('page',location.href);
+dbg('browser',navigator.userAgent);
+dbg('env',{secureContext:isSecureContext,inFrame:self!==top,mediaDevices:!!navigator.mediaDevices?.getUserMedia,webgl2:!!document.createElement('canvas').getContext('webgl2'),screen:`${innerWidth}x${innerHeight}`});
+navigator.permissions?.query({name:'camera'}).then(p=>dbg('camera permission',p.state)).catch(e=>dbg('camera permission query failed',e.message));
+let dial=0, zoom=1, pos={x:0,y:0}, zoom0=null, lastOut=0, frame={};
+
+const emit=(type,h,extra={})=>{
+  const e={type,hand:h.id,target:h.hover?.dataset.name||h.hover?.dataset.t||null,x:Math.round(h.x),y:Math.round(h.y),t:Math.round(performance.now()),...extra};
+  events.unshift(e); events.length=Math.min(events.length,25);
+  $('#log').textContent=JSON.stringify(events,null,2);
+};
+const setHover=(h,el)=>{
+  if(h.hover===el) return;
+  h.hover?.classList.remove('hover'); el?.classList.add('hover'); h.hover=el;
+  if(el) emit('hover',h);
+};
+const select=(h,type)=>{
+  const el=h.hover; if(!el) return emit(type,h);
+  if(el.dataset.t==='app') el.classList.toggle('on');
+  emit(type,h,{on:el.classList.contains('on')});
+};
+const cursor=h=>{
+  if(!h.el){h.el=document.createElement('div');h.el.className='cur';h.el.innerHTML='<i></i><span></span>';stage.append(h.el)}
+  h.el.style.left=h.x+'px'; h.el.style.top=h.y+'px'; h.el.style.setProperty('--s',h.strength.toFixed(2));
+  h.el.querySelector('span').textContent=`${h.id} · ${h.pose}`;
+};
+const drawDial=()=>{$('#dial').style.setProperty('--v',dial+'deg');$('#dv').textContent=Math.round(dial/270*100)};
+const drawPhoto=()=>{$('#pwin').style.transform=`translate(${pos.x}px,${pos.y}px)`;$('#photo').style.scale=zoom};
+
+// one update per hand per frame: p = {x,y,pinch,strength,roll,size,pose}
+function step(id,p,now){
+  const h=H[id]||(H[id]={id,x:p.x,y:p.y,pinch:false,sizes:[],poked:0});
+  h.x+=(p.x-h.x)*.5; h.y+=(p.y-h.y)*.5;
+  Object.assign(h,{roll:p.roll,strength:p.strength,pose:p.pose,seen:now});
+  const r=stage.getBoundingClientRect();
+  const el=document.elementFromPoint(r.left+h.x,r.top+h.y)?.closest('[data-t]')||null;
+  if(!h.pinch) setHover(h,el);
+
+  if(p.pinch&&!h.pinch){
+    Object.assign(h,{pinch:true,t0:now,sx:h.x,sy:h.y,lx:h.x,ly:h.y,r0:p.roll,d0:dial,moved:0,grab:h.hover});
+    emit('pinchStart',h);
+  }else if(p.pinch){
+    const dx=h.x-h.lx, dy=h.y-h.ly; h.lx=h.x; h.ly=h.y;
+    h.moved=Math.max(h.moved,Math.hypot(h.x-h.sx,h.y-h.sy));
+    const k=h.grab?.dataset.t;
+    h.gesture=k==='dial'?'rotate':k==='list'?'scroll':k==='card'?'drag':h.moved>25?'drag':'pinch';
+    if(k==='dial'){dial=Math.max(0,Math.min(270,h.d0+(p.roll-h.r0)*2.5));drawDial()}
+    if(k==='list') $('#list').scrollTop-=dy*1.5;
+    if(k==='card'&&!zoom0){pos.x+=dx;pos.y+=dy;drawPhoto()}
+  }else if(h.pinch){
+    h.pinch=false;
+    if(now-h.t0<350&&h.moved<25) select(h,'select'); else emit('pinchEnd',h,{gesture:h.gesture});
+    h.grab=null; h.gesture=null;
+  }
+
+  // poke: pointing hand moving quickly toward the camera (hand grows in frame)
+  h.sizes.push([now,p.size]); while(h.sizes[0][0]<now-180) h.sizes.shift();
+  if(p.pose==='point'&&!h.pinch&&now-h.poked>600&&p.size/h.sizes[0][1]>1.12){h.poked=now;select(h,'touch')}
+  if(!h.pinch&&!h.gesture) h.gesture=p.pose==='point'?'point':'hover';
+  cursor(h);
+}
+function endMissing(now){
+  for(const id in H) if(now-H[id].seen>300){const h=H[id];h.hover?.classList.remove('hover');h.el?.remove();if(h.pinch)emit('pinchEnd',h);delete H[id]}
+  const ps=Object.values(H).filter(h=>h.pinch);
+  if(ps.length===2){
+    const d=Math.hypot(ps[0].x-ps[1].x,ps[0].y-ps[1].y);
+    if(!zoom0){zoom0={d,z:zoom};emit('zoomStart',ps[0])}
+    zoom=Math.max(.4,Math.min(3,zoom0.z*d/zoom0.d)); drawPhoto();
+  }else if(zoom0){zoom0=null;events.unshift({type:'zoomEnd',scale:+zoom.toFixed(2)})}
+}
+function output(now){
+  if(now-lastOut<100) return; lastOut=now;
+  frame={t:Math.round(now),source:Object.keys(H).includes('Mouse')?'mouse':'camera',
+    hands:Object.values(H).map(h=>({hand:h.id,pose:h.pose,gesture:h.gesture,pinch:h.pinch,pinchStrength:+h.strength.toFixed(2),
+      roll:+h.roll.toFixed(1),cursor:{x:Math.round(h.x),y:Math.round(h.y)},target:h.hover?.dataset.name||h.hover?.dataset.t||null})),
+    zoom:zoom0?{active:true,scale:+zoom.toFixed(2)}:{active:false,scale:+zoom.toFixed(2)},
+    dial:Math.round(dial/270*100),selected:[...document.querySelectorAll('.app.on')].map(e=>e.dataset.name)};
+  $('#live').textContent=JSON.stringify(frame,null,2);
+}
+
+// ---- mouse fallback ----
+const m={x:0,y:0,pinch:false,roll:0,on:false};
+stage.addEventListener('pointermove',e=>{const r=stage.getBoundingClientRect();m.x=e.clientX-r.left;m.y=e.clientY-r.top;m.on=true});
+stage.addEventListener('pointerdown',e=>{m.pinch=true;e.preventDefault()});
+addEventListener('pointerup',()=>m.pinch=false);
+stage.addEventListener('wheel',e=>{m.roll=Math.max(-90,Math.min(90,m.roll+e.deltaY*.1));e.preventDefault()},{passive:false});
+stage.addEventListener('pointerleave',()=>m.on=false);
+
+// ---- hand tracking ----
+let landmarker=null, lastVT=-1;
+const D=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function readHand(L){
+  const r=stage.getBoundingClientRect(), s=D(L[0],L[9]);
+  const d=D(L[4],L[8])/s;
+  const mx=1-(L[4].x+L[8].x)/2, my=(L[4].y+L[8].y)/2;     // mirrored pinch point
+  const map=v=>Math.max(0,Math.min(1,(v-.5)*1.5+.5));
+  let a=Math.atan2(L[17].y-L[5].y,(1-L[17].x)-(1-L[5].x))*180/Math.PI;
+  if(a>90)a-=180; if(a<-90)a+=180;                       // roll relative to level knuckles
+  const ext=(t,j)=>D(L[0],L[t])>D(L[0],L[j]);
+  const pose=d<.3?'pinch':ext(8,6)&&!ext(12,10)&&!ext(16,14)?'point':ext(8,6)&&ext(12,10)&&ext(16,14)?'open':!ext(8,6)&&!ext(12,10)?'fist':'other';
+  return {x:map(mx)*r.width,y:map(my)*r.height,d,strength:Math.max(0,Math.min(1,1-(d-.15)/.5)),roll:a,size:s,pose};
+}
+function loop(){
+  const now=performance.now();
+  if(landmarker&&video.readyState>=2&&video.currentTime!==lastVT){
+    lastVT=video.currentTime;
+    let res; try{res=landmarker.detectForVideo(video,now)}catch(e){dbg('detect error',e.message);landmarker=null;return requestAnimationFrame(loop)}
+    if(res.landmarks.length!==loop.n){loop.n=res.landmarks.length;dbg('hands in view',loop.n)}
+    res.landmarks.forEach((L,i)=>{
+      const id=res.handednesses[i][0].categoryName==='Left'?'Right':'Left';  // unmirrored input: labels swap
+      const p=readHand(L), prev=H[id];
+      p.pinch=prev?.pinch?p.d<.42:p.d<.3;                  // hysteresis
+      step(id,p,now);
+    });
+  }
+  if(m.on&&!landmarker) step('Mouse',{x:m.x,y:m.y,pinch:m.pinch,strength:m.pinch?1:0,roll:m.roll,size:1,pose:m.pinch?'pinch':'open'},now);
+  endMissing(now); output(now);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+$('#start').onclick=async()=>{
+  const st=$('#status'), b=$('#start'); b.disabled=true;
+  let stage_='camera';
+  try{
+    if(self!==top) throw Object.assign(new Error('This page is running inside Claude, which blocks the camera. Open the file in Chrome directly (http://localhost:8000).'),{name:'Framed'});
+    if(!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('No camera API here. Use http://localhost or https, not a plain http address.'),{name:'Insecure'});
+    st.textContent='Asking for the camera…';
+    const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+    dbg('cameras found',cams.length,cams.map(c=>c.label||'(no label until permission)'));
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:true});
+    const tr=video.srcObject.getVideoTracks()[0];
+    dbg('camera ok',tr.label,tr.getSettings());
+    await video.play(); dbg('video playing',`${video.videoWidth}x${video.videoHeight}`);
+    stage_='library'; st.textContent='Loading hand tracking library…';
+    const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {FilesetResolver,HandLandmarker}=await import(V+'/vision_bundle.mjs');
+    dbg('library loaded');
+    const fs=await FilesetResolver.forVisionTasks(V+'/wasm');
+    dbg('wasm ready');
+    stage_='model'; st.textContent='Loading hand model (about 8 MB)…';
+    const opt=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:2});
+    try{landmarker=await HandLandmarker.createFromOptions(fs,opt('GPU'));dbg('model ready (GPU)')}
+    catch(g){dbg('GPU failed, trying CPU',g.message);landmarker=await HandLandmarker.createFromOptions(fs,opt('CPU'));dbg('model ready (CPU)')}
+    st.textContent='Tracking. Pinch thumb and index to select; hold to drag; roll your wrist on the dial; pinch with both hands to zoom.';
+    b.textContent='Camera on';
+  }catch(e){
+    const hint={NotAllowedError:'Permission denied: click the camera icon in the address bar and allow it.',NotFoundError:'No camera found.',NotReadableError:'Camera is busy in another app (Zoom, Meet, another tab).'}[e.name]||'';
+    st.textContent=`Failed at ${stage_}: ${e.name}: ${e.message} ${hint} Mouse mode is still on.`;
+    dbg('FAILED at '+stage_,e.name,e.message); console.error(e); b.disabled=false;
+  }
+};
+$('#copydbg').onclick=async()=>{const b=$('#copydbg');try{await navigator.clipboard.writeText(dbgLog.join('\n'));b.textContent='Copied'}catch{const r=document.createRange();r.selectNodeContents($('#dbg'));getSelection().removeAllRanges();getSelection().addRange(r);b.textContent='Selected, press Ctrl+C'}setTimeout(()=>b.textContent='Copy debug',2000)};
+$('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify({frame,events},null,2));$('#copy').textContent='Copied'}catch{$('#copy').textContent='Copy failed'}setTimeout(()=>$('#copy').textContent='Copy',1500)};
+}
+</script>
+</body>
+</html>
