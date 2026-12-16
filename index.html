@@ -81,6 +81,7 @@ const H={}, events=[], dbgLog=[], T0=performance.now();
 const dbg=(...a)=>{const line=`[${((performance.now()-T0)/1000).toFixed(2)}s] `+a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' ');dbgLog.push(line);$('#dbg').textContent=dbgLog.join('\n');$('#dbg').scrollTop=1e9};
 addEventListener('error',e=>dbg('ERROR',e.message,`${e.filename}:${e.lineno}`));
 addEventListener('unhandledrejection',e=>dbg('REJECTION',String(e.reason)));
+window.dbg=(...a)=>dbg('mediapipe:',...a.map(String));   // the wasm runtime calls a global dbg()
 dbg('page',location.href);
 dbg('browser',navigator.userAgent);
 dbg('env',{secureContext:isSecureContext,inFrame:self!==top,mediaDevices:!!navigator.mediaDevices?.getUserMedia,webgl2:!!document.createElement('canvas').getContext('webgl2'),screen:`${innerWidth}x${innerHeight}`});
