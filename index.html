@@ -19,7 +19,8 @@ button{font:inherit;color:var(--ink);background:var(--glass);border:1px solid va
 button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #start{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
 #stage{position:relative;overflow:hidden;background:radial-gradient(120% 90% at 30% 20%,#2a3550,#0b0d12 70%)}
-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:.35;filter:saturate(.6)}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.35}
+video.mirror{transform:scaleX(-1);filter:saturate(.6)}
 #wins{position:absolute;inset:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:20px;padding:24px;align-content:center}
 .win{background:var(--glass);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);border:1px solid var(--line);border-radius:28px;padding:16px;transition:box-shadow .15s}
 .win h2{font-size:14px;font-weight:500;color:var(--dim);margin:0 0 10px}
@@ -54,6 +55,7 @@ pre{margin:0;padding:8px 12px;overflow:auto;font:13px/1.45 ui-monospace,Menlo,Co
   <h1>Hand gestures</h1>
   <span id="status">Mouse mode: move to look, click to pinch, wheel to roll. Start the camera to use your hands.</span>
   <button id="start">Start camera</button>
+  <button id="flip" hidden>Switch camera</button>
 </header>
 <div id="stage">
   <video id="cam" playsinline muted></video>
@@ -174,14 +176,23 @@ stage.addEventListener('wheel',e=>{m.roll=Math.max(-90,Math.min(90,m.roll+e.delt
 stage.addEventListener('pointerleave',()=>m.on=false);
 
 // ---- hand tracking ----
-let landmarker=null, lastVT=-1;
+let landmarker=null, lastVT=-1, facing='user';
+const mir=()=>facing==='user', fx=v=>mir()?1-v:v;
+async function openCam(){
+  video.srcObject?.getTracks().forEach(t=>t.stop());
+  video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}}});
+  video.classList.toggle('mirror',mir());
+  const tr=video.srcObject.getVideoTracks()[0];
+  dbg('camera ok',tr.label,tr.getSettings());
+  await video.play(); dbg('video playing',`${video.videoWidth}x${video.videoHeight}`);
+}
 const D=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 function readHand(L){
   const r=stage.getBoundingClientRect(), s=D(L[0],L[9]);
   const d=D(L[4],L[8])/s;
-  const mx=1-(L[4].x+L[8].x)/2, my=(L[4].y+L[8].y)/2;     // mirrored pinch point
+  const mx=fx((L[4].x+L[8].x)/2), my=(L[4].y+L[8].y)/2;     // pinch point, mirrored for selfie camera
   const map=v=>Math.max(0,Math.min(1,(v-.5)*1.5+.5));
-  let a=Math.atan2(L[17].y-L[5].y,(1-L[17].x)-(1-L[5].x))*180/Math.PI;
+  let a=Math.atan2(L[17].y-L[5].y,fx(L[17].x)-fx(L[5].x))*180/Math.PI;
   if(a>90)a-=180; if(a<-90)a+=180;                       // roll relative to level knuckles
   const ext=(t,j)=>D(L[0],L[t])>D(L[0],L[j]);
   const pose=d<.3?'pinch':ext(8,6)&&!ext(12,10)&&!ext(16,14)?'point':ext(8,6)&&ext(12,10)&&ext(16,14)?'open':!ext(8,6)&&!ext(12,10)?'fist':'other';
@@ -194,7 +205,7 @@ function loop(){
     let res; try{res=landmarker.detectForVideo(video,now)}catch(e){dbg('detect error',e.message);landmarker=null;return requestAnimationFrame(loop)}
     if(res.landmarks.length!==loop.n){loop.n=res.landmarks.length;dbg('hands in view',loop.n)}
     res.landmarks.forEach((L,i)=>{
-      const id=res.handednesses[i][0].categoryName==='Left'?'Right':'Left';  // unmirrored input: labels swap
+      const lab=res.handednesses[i][0].categoryName, id=mir()?(lab==='Left'?'Right':'Left'):lab;  // selfie input: labels swap
       const p=readHand(L), prev=H[id];
       p.pinch=prev?.pinch?p.d<.42:p.d<.3;                  // hysteresis
       step(id,p,now);
@@ -215,10 +226,7 @@ $('#start').onclick=async()=>{
     st.textContent='Asking for the camera…';
     const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
     dbg('cameras found',cams.length,cams.map(c=>c.label||'(no label until permission)'));
-    video.srcObject=await navigator.mediaDevices.getUserMedia({video:true});
-    const tr=video.srcObject.getVideoTracks()[0];
-    dbg('camera ok',tr.label,tr.getSettings());
-    await video.play(); dbg('video playing',`${video.videoWidth}x${video.videoHeight}`);
+    await openCam();
     stage_='library'; st.textContent='Loading hand tracking library…';
     const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
     const {FilesetResolver,HandLandmarker}=await import(V+'/vision_bundle.mjs');
@@ -230,12 +238,16 @@ $('#start').onclick=async()=>{
     try{landmarker=await HandLandmarker.createFromOptions(fs,opt('GPU'));dbg('model ready (GPU)')}
     catch(g){dbg('GPU failed, trying CPU',g.message);landmarker=await HandLandmarker.createFromOptions(fs,opt('CPU'));dbg('model ready (CPU)')}
     st.textContent='Tracking. Pinch thumb and index to select; hold to drag; roll your wrist on the dial; pinch with both hands to zoom.';
-    b.textContent='Camera on';
+    b.textContent='Camera on'; $('#flip').hidden=false;
   }catch(e){
     const hint={NotAllowedError:'Permission denied: click the camera icon in the address bar and allow it.',NotFoundError:'No camera found.',NotReadableError:'Camera is busy in another app (Zoom, Meet, another tab).'}[e.name]||'';
     st.textContent=`Failed at ${stage_}: ${e.name}: ${e.message} ${hint} Mouse mode is still on.`;
     dbg('FAILED at '+stage_,e.name,e.message); console.error(e); b.disabled=false;
   }
+};
+$('#flip').onclick=async()=>{
+  facing=facing==='user'?'environment':'user'; dbg('switching camera to',facing);
+  try{await openCam()}catch(e){dbg('switch failed',e.name,e.message);facing=facing==='user'?'environment':'user'}
 };
 $('#copydbg').onclick=async()=>{const b=$('#copydbg');try{await navigator.clipboard.writeText(dbgLog.join('\n'));b.textContent='Copied'}catch{const r=document.createRange();r.selectNodeContents($('#debuglog'));getSelection().removeAllRanges();getSelection().addRange(r);b.textContent='Selected, press Ctrl+C'}setTimeout(()=>b.textContent='Copy debug',2000)};
 $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify({frame,events},null,2));$('#copy').textContent='Copied'}catch{$('#copy').textContent='Copy failed'}setTimeout(()=>$('#copy').textContent='Copy',1500)};
